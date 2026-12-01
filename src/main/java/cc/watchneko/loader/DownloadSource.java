@@ -19,10 +19,10 @@ package cc.watchneko.loader;
 /**
  * 一个可以下载产物的地址，带上用于日志的名字。
  *
- * <p>同一个版本通常有两个来源：GitHub 官方和镜像站。两者内容相同，
+ * <p>同一个版本有多个来源：GitHub 官方和各个前缀代理镜像站。它们内容相同，
  * 区别只在网络路径，所以谁快就用谁。
  *
- * @param label 展示给用户的名字，例如 {@code 官方}、{@code 镜像站}
+ * @param label 展示给用户的名字，例如 {@code 官方}、{@code gh-proxy.org}
  * @param url   产物直链
  */
 public record DownloadSource(String label, String url) {

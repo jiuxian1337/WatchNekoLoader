@@ -40,7 +40,7 @@ import java.util.regex.Pattern;
  * tag、产物文件名和 SHA-256（{@code digest} 字段），实测也是所有路径里最快的。
  *
  * <p>API 不可用时退到网页端：Atom 订阅拿 tag，再读 {@code expanded_assets} 拿产物文件名。
- * 这两步都同时请求 github.com 和镜像站，谁先回用谁（页面只有几 KB，不值得等）。
+ * 这两步都同时请求 github.com 和每个镜像站，谁先回用谁（页面只有几 KB，不值得等）。
  * 走这条路拿不到哈希，下载时会跳过校验。
  *
  * <p>为什么必须有兜底：{@code api.github.com} 未认证时按 IP 限流 60 次/小时，
@@ -55,8 +55,27 @@ public final class ReleaseClient {
     private static final String OWNER = "jiuxian1337";
     private static final String REPO = "WatchNeko";
 
-    /** 镜像站，与官方内容一致，作为下载与查询的兜底。 */
-    private static final String MIRROR = "https://watchneko.zkmjnic.tech";
+    /**
+     * 镜像站：URL 前缀代理，把 GitHub 原始地址整个拼在前缀后面就是加速后的地址。
+     *
+     * <p>顺序即并发发起顺序，按 2026-12 实测的首包延迟排的。公益站随时会失效，
+     * 挂了直接换一个；实测当前不可用的如下，别急着加回来：
+     * {@code ghproxy.homeboyc.cn} 对 releases 直链返回 403；
+     * {@code gh.zwy.one}、{@code ghproxy.com} 连接超时或 TLS 握手失败；
+     * {@code github.akams.cn} 只代理网页路径，releases 直链返回 404。
+     *
+     * <p>元数据页（Atom、expanded_assets）不是每个站都代理，实测两类各自只有部分站能回，
+     * 所以查询时整份列表都参与竞争，谁先回用谁。
+     */
+    private static final List<Mirror> MIRRORS = List.of(
+            new Mirror("gh-proxy.org", "https://gh-proxy.org/"),
+            new Mirror("ghfast.top", "https://ghfast.top/"),
+            new Mirror("gh-proxy.com", "https://gh-proxy.com/"),
+            new Mirror("ghproxy.net", "https://ghproxy.net/"));
+
+    /** 一个前缀代理站：{@code prefix + GitHub 原始地址} 即加速地址。 */
+    private record Mirror(String label, String prefix) {
+    }
 
     private static final String GITHUB = "https://github.com";
 
@@ -184,7 +203,7 @@ public final class ReleaseClient {
         return colon < 0 ? null : digest.substring(colon + 1);
     }
 
-    /** 网页端拿 tag：官方与镜像站并发请求。 */
+    /** 网页端拿 tag：官方与所有镜像站并发请求。 */
     private String fetchTag() throws Exception {
         String path = "/" + OWNER + "/" + REPO + "/releases.atom";
         return readFirstMatching(path, ATOM_TAG, "Atom 订阅里找不到版本标签");
@@ -197,20 +216,25 @@ public final class ReleaseClient {
     }
 
     /**
-     * 依次从 github.com 和镜像站取同一路径，返回第一个能匹配到的捕获组。
+     * 依次从 github.com 和各个镜像站取同一路径，返回第一个能匹配到的捕获组。
      *
-     * <p>两边内容一致，区别只在网络路径。并发发起而不是排队等——github.com 在被
+     * <p>内容一致，区别只在网络路径。并发发起而不是排队等——github.com 在被
      * 屏蔽的网络下会卡满连接超时，「连得上却没数据」的情况下更要尽快放弃，
      * 否则开服会白白多等十几秒。
+     *
+     * <p>镜像站之间也必须并发：单个前缀代理不通时它自己就要卡满连接超时，
+     * 串行试四个站会让兜底路径比直接失败还慢。
      */
     private String readFirstMatching(String path, Pattern pattern, String notFound) throws Exception {
-        List<DownloadSource> candidates = List.of(
-                new DownloadSource("官方", GITHUB + path),
-                new DownloadSource("镜像站", MIRROR + path));
+        List<DownloadSource> candidates = new ArrayList<>();
+        candidates.add(new DownloadSource("官方", GITHUB + path));
+        for (Mirror mirror : MIRRORS) {
+            candidates.add(new DownloadSource(mirror.label(), mirror.prefix() + GITHUB + path));
+        }
 
         SourceRacer.Hit hit;
         try {
-            // 这一页只有几 KB，两条一起发，不用对冲延迟
+            // 这一页只有几 KB，全部一起发，不用对冲延迟
             hit = racer.fetchFirst(candidates, Duration.ZERO);
         } catch (Exception e) {
             throw new IllegalStateException(notFound + "：" + e.getMessage(), e);
@@ -232,16 +256,14 @@ public final class ReleaseClient {
                 .header("User-Agent", USER_AGENT);
     }
 
-    private static String mirrorDownloadUrl(String tag, String asset) {
-        return MIRROR + "/" + OWNER + "/" + REPO + "/releases/download/" + tag + "/" + asset;
-    }
-
-    /** API 路径之外的兜底：两个来源都按同样的规则拼地址。 */
+    /** 官方在前，镜像站按 {@link #MIRRORS} 的顺序跟在后面。 */
     private static List<DownloadSource> sourcesFor(String tag, String asset) {
+        String official = GITHUB + "/" + OWNER + "/" + REPO + "/releases/download/" + tag + "/" + asset;
         List<DownloadSource> sources = new ArrayList<>();
-        sources.add(new DownloadSource("官方",
-                "https://github.com/" + OWNER + "/" + REPO + "/releases/download/" + tag + "/" + asset));
-        sources.add(new DownloadSource("镜像站", mirrorDownloadUrl(tag, asset)));
+        sources.add(new DownloadSource("官方", official));
+        for (Mirror mirror : MIRRORS) {
+            sources.add(new DownloadSource(mirror.label(), mirror.prefix() + official));
+        }
         return sources;
     }
 }
