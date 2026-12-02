@@ -4,7 +4,7 @@
 
 **每次开服，自动用上最新的反作弊。**
 
-你什么都不用做。把文件放进服务器，以后每次开服它都会自己从 [WatchNeko 的 GitHub Releases](https://github.com/jiuxian1337/WatchNeko/releases) 下载最新的反作弊，装好，然后删掉下载的临时文件。
+你什么都不用做。把文件放进服务器，以后每次开服它都会自己检查 [WatchNeko 的 GitHub Releases](https://github.com/jiuxian1337/WatchNeko/releases) 上有没有新版，有就换掉旧的。反作弊本体就放在 `plugins/` 里，一直留着。
 
 [![Java](https://img.shields.io/badge/Java-21%2B-orange?logo=openjdk&logoColor=white)](https://adoptium.net/)
 [![Minecraft](https://img.shields.io/badge/Minecraft-1.8%20~%201.21-green)](https://www.spigotmc.org/)
@@ -46,25 +46,37 @@
 
 每次开服，你都会在控制台里看到这样的画面：
 
+**已经是最新版**（大多数时候都是这样，不下载，一两秒就好）：
+
 ```log
-[WatchNekoLoader] 已获取到最新最热WatchNeko版本：26.09.27
-[WatchNekoLoader] 准备开始下载最新最热WatchNeko
-[WatchNekoLoader] 下载中 [########------------] 40% (3.8/9.4MB)
-[WatchNekoLoader] 下载完成
+[WatchNekoLoader] 已获取到最新最热WatchNeko版本：26.10.31
+[WatchNekoLoader] 本地已是最新最热WatchNeko版本：26.10.31，跳过下载
 [WatchNekoLoader] 正在加载最新最热WatchNeko
 ```
 
-看到进度条走完、提示正在加载，就说明成功了。进游戏以后，你的服务器就已经在用它自己刚下好的最新版反作弊了。
+**有新版**（几条线路同时开下，谁先下完 1MB 谁继续）：
 
-整个过程通常只要几秒钟，你不需要做任何操作。
+```log
+[WatchNekoLoader] 已获取到最新最热WatchNeko版本：26.10.31
+[WatchNekoLoader] 准备开始下载最新最热WatchNeko
+[WatchNekoLoader] 选定的下载源：gh-proxy.com（先下满 1MB，用时 435ms）
+[WatchNekoLoader] 下载中 [########------------] 40% (3.8/9.4MB)
+[WatchNekoLoader] SHA-256 校验通过：6f4b06e9...
+[WatchNekoLoader] 下载完成，共 10223831 字节（来源：gh-proxy.com），已保存到 WatchNeko-bukkit-26.10.31.watchneko
+[WatchNekoLoader] 正在加载最新最热WatchNeko
+```
+
+看到提示正在加载，就说明成功了。整个过程通常只要几秒钟，你不需要做任何操作。
+
+反作弊本体以 `WatchNeko-bukkit-<版本>.watchneko` 的名字留在 `plugins/` 里。这不是 `.jar` 后缀是故意的：服务器开服时会自动加载 `plugins/` 里所有 `.jar`，而这个文件要等本插件先确认它是不是最新的，再决定加载不加载。**别手动改这个文件名或后缀**，改了就会认不出来、重新下载一份。
 
 ## 如果下载失败了
 
-网络出问题的时候会重试，一共试 3 次，每次相隔 2 秒。
+每次开服只查一次有没有新版，查完就知道要不要下载。
 
-官方 GitHub 和多个镜像加速站会同时尝试，哪个先通就用哪个，所以某一边被墙了也不会卡住开服。
+**下载失败但本地已经有一份能用**：直接用它开服，只会在控制台里留一条警告——网络问题不该让服务器起不来。
 
-三次都没成功的话，**服务器会直接关闭，不会启动**。
+**本地没有能用的，又下不下来**：会重试 3 次（间隔 2 秒），还不行就**关服，不会启动**。
 
 下载成功但反作弊没能装起来（比如文件本身有问题），结果也一样——**关服，不会硬着头皮开着**。这种情况下下载的文件会保留下来，方便你查原因。
 
@@ -79,16 +91,22 @@
 什么都不用做。每次开服都是最新的。
 
 **下载下来的文件放在哪？会不会越堆越多？**
-装好之后就自动删掉了，不会占地方，也不会越堆越多。
+放在 `plugins/` 里，名字是 `WatchNeko-bukkit-<版本>.watchneko`，会一直留着给下次开服用。换新版时旧的那份自动删掉，所以永远只有一份，不会越堆越多。
+
+**`plugins/` 里那个 `.watchneko` 文件是病毒吗？为什么要留着？**
+不是，它就是 WatchNeko 本体。留着是为了下次开服不用重新下载。它不用 `.jar` 后缀是因为服务器会自动加载 `plugins/` 里所有 `.jar`，而它必须等本插件确认过是不是最新版之后才能加载。别手动改名。
 
 **能不能让它用指定的某个版本？**
 不能。如果允许指定版本，就又会回到「一直用旧版本」的老问题上，那这个插件就白做了。
+
+**我自己在 `plugins/` 里放了 WatchNeko 的 jar，会怎么样？**
+服务器会先把那个 jar 自己加载了，本插件随后会发现这一点并停止接管，只打几条提示。想让本插件自动更新，删掉那个 jar 再开服就行。
 
 **支持哪些服务器？**
 Spigot、Paper 以及它们的分支都支持，Folia 也支持。Minecraft 1.8 到 1.21 都可以。如果你装的其他插件比较多，也不用担心冲突。
 
 **官网打不开怎么办？**
-反作弊现在已经直接从 GitHub Releases 下载，同时也会走多个镜像加速站，几条路只要有一条通就能装好。全都连不上时才会在重试 3 次后关服，等网络恢复再开服就好。
+反作弊直接从 GitHub Releases 下载，同时也会走多个镜像加速站。下载时会让几条线路**同时开下**，谁先下完 1MB 就继续走谁，其余立刻取消——不是按顺序试，也不是按 ping 或首包延迟猜，而是看实际下得多快。全都连不上时，本地已有能用的版本就直接用它开服；本地没有才会重试 3 次后关服，等网络恢复再开服就好。
 
 ## 还是没弄好？
 

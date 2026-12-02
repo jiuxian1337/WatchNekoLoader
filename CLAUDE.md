@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目定位
 
-WatchNekoLoader 是一个 Bukkit/Spigot/Paper/Folia 插件，本身不提供任何游戏功能。它在服务端 `onEnable` 期间从**GitHub Releases** 拉取最新版 [WatchNeko](https://github.com/jiuxian1337/WatchNeko) 反作弊，加载并启用它，然后删掉下载的临时 jar。全部逻辑发生在开服过程中，**故意不注册任何命令/监听器/权限**。
+WatchNekoLoader 是一个 Bukkit/Spigot/Paper/Folia 插件，本身不提供任何游戏功能。它在服务端 `onEnable` 期间从**GitHub Releases** 拉取最新版 [WatchNeko](https://github.com/jiuxian1337/WatchNeko) 反作弊，加载并启用它。反作弊本体以 `plugins/WatchNeko-bukkit-<版本>.watchneko` 常驻（**不是** `.jar`，见下），下次开服检查内容哈希决定是否更新。全部逻辑发生在开服过程中，**故意不注册任何命令/监听器/权限**。
 
 ## 常用命令
 
@@ -25,18 +25,23 @@ WatchNekoLoader 是一个 Bukkit/Spigot/Paper/Folia 插件，本身不提供任�
 
 | 类 | 职责 |
 |---|---|
-| `WatchNekoLoaderPlugin` | `onEnable` 编排：清理遗留 jar → 带重试下载 → 加载启用 → 删 jar；失败则关服 |
+| `WatchNekoLoaderPlugin` | `onEnable` 编排：查最新版 → 比对本地内容哈希 → 需要时下载 → 加载启用；失败关服或回退本地产物 |
 | `ReleaseClient` | 查最新版：优先 `api.github.com/releases/latest`，限流/失败时退到网页端解析 |
 | `ReleaseInfo` | record：`version`、`assetName`、`sha256`（拿不到时 `null`）、`sources` |
 | `DownloadSource` | record：一个下载地址 + 展示名（`官方` / 镜像站域名） |
-| `SourceRacer` | 多来源并发竞争，先返回 200 的胜出，落败的响应体自行关闭 |
-| `ArtifactDownloader` | 流式下载 + 边读边算 SHA-256 + 进度条 + 卡死看门狗；校验失败删文件并抛异常 |
+| `SourceRacer` | 只给 `ReleaseClient` 查元数据页用：多来源并发竞争，先返回 200 的胜出 |
+| `ArtifactDownloader` | 所有来源并发真下、先下满 1MB 的胜出 → 流式下载 + 边读边算 SHA-256 + 进度条 + 卡死看门狗 |
+| `ArtifactStore` | 管理 `plugins/*.watchneko`：按内容识别产物、算哈希、迁移旧数据目录的 jar、清理残留、准备加载用副本 |
+| `InstalledArtifact` | record：本地产物的 `path`、`version`、`sha256` |
 
 启动时序（`WatchNekoLoaderPlugin.onEnable`）：
-1. `deleteLeftoverJars()` — 清掉 `getDataFolder()` 下所有 `.jar`，兜住上次「删失败」或「下到一半退出」
-2. `downloadWithRetry()` — 最多 3 次，间隔 2s，**每次重试都重新查版本**；全部失败 → `getServer().shutdown()`
-3. `loadAndEnable()` — `PluginManager.loadPlugin()` + **手动 `plugin.onLoad()`** + `enablePlugin()`；抛异常则关服，**保留 jar** 供排查
-4. `deleteAfterLoad()` — POSIX 直接删；Windows 锁文件时退化为 `deleteOnExit()`
+1. 服务端已自行加载 WatchNeko（用户手放的 jar）→ 提示后停止接管，不重复加载
+2. `ArtifactStore.findInstalled()` — 清残留；把旧数据目录 `plugins/WatchNekoLoader/*.jar` 迁到 `plugins/*.watchneko`；按**内容**（`plugin.yml` 的 `name`/`main`）识别已有产物
+3. `fetchLatest()` — 本地有可用产物时只查 1 次（查不到就直接用本地的，重试只会拖慢开服）；本地什么都没有才重试 3 次
+4. **内容哈希比对**：`release.sha256()` 与本地 SHA-256 相同 → 跳过下载，直接加载（正常开服的主要路径）
+5. 否则 `ArtifactDownloader.download()` — 写到 `plugins/<asset>.watchneko.part`，校验通过后改名
+6. `start()` — 先 `keepOnly()` 清旧版本，再 `loadAndEnable()`；加载失败关服并保留产物
+7. 下载失败但本地有产物 → 用本地的开服并警告；本地没有 → 关服
 
 ## 版本查询与下载的两条路（改之前务必读完）
 
@@ -48,28 +53,38 @@ WatchNekoLoader 是一个 Bukkit/Spigot/Paper/Folia 插件，本身不提供任�
 - 网页端兜底：`releases.atom` 取 tag，`releases/expanded_assets/<tag>` 取产物名。这两个页面由 github.com 和**每个镜像站**并发请求（`Duration.ZERO` 对冲），谁先回用谁。这条路拿不到哈希，下载时跳过校验并打警告。元数据页不是每个前缀代理都转发，实测 `ghfast.top` / `ghproxy.net` 只给 expanded_assets、`gh-proxy.org` / `gh-proxy.com` 只给 Atom，所以整份列表都要参与竞争。
 
 **下载**
-- 来源：`github.com/.../releases/download/<tag>/<asset>` 加上每个镜像站的前缀版本（`前缀 + 官方完整地址`）。由 `SourceRacer` 并发竞争，第一个 200 胜出；后面的每个来源依次延迟 2.5s 发起，官方正常时镜像不会被请求。
-- 实测官方通常更快（7–8 MB/s vs 4–6 MB/s），但被墙时会卡满连接超时，所以**不能**写成「官方失败再试镜像」的串行逻辑——那会白白多等 8–20 秒。镜像站之间同理，必须并发。
+- 来源：`github.com/.../releases/download/<tag>/<asset>` 加上每个镜像站的前缀版本（`前缀 + 官方完整地址`）。
+- **选源靠实测下载，不是 ping、不是首包延迟。** `ArtifactDownloader.race()` 让所有来源**同时真下**，谁先下满 `LEAD_BYTES`（1MB）谁继续，其余立刻取消（关流打断其读取线程）。建连快不代表持续带宽高——实测过首包 109ms 却只有 2MB/s、首包 13 秒却有 18MB/s 的镜像，按首包排会选错。
+- 赢家已读到的 1MB 就是产物开头，直接写进文件接着下，**不会为选源多下一次**。落败的来源只白下不到 1MB，代价远小于选错线路。
+- 正常网络下 1MB 一两百毫秒就能拿到（实测 435ms），整个选源阶段比之前「测 3MB 再仲裁」快得多，不拖慢开服。
+- 兜底：`RACE_TIMEOUT`（20s）内没人下满 1MB 就判定全部不可用；已开始收数据但 `RACE_STALL_TIMEOUT`（8s）没动静的来源会被掐掉，避免读取线程干挂（`HttpRequest.timeout` 只管到响应头，管不到 body）。
+- 实测（本机 2026-12）：TTFB 和带宽完全不同序——`gh-proxy.com` 首包 109ms/18.8–74MB/s，`ghfast.top` 首包 248ms 但只有 2–6MB/s，`ghproxy.net` 首包 10–13s、带宽 0.4MB/s。**按首包排序会选错**，别改回按延迟排。
 
-**两个必须保留的保护**
+**三个必须保留的保护**
 - `HttpRequest.timeout` 只管到响应头。收到头之后 body 卡住不动的场景（GFW 典型行为）由 `ArtifactDownloader.StallWatchdog` 兜：30 秒没有新数据就关流抛 `IOException`，交给上层重试。删掉它会让开服无限期挂住。
 - 产物名**必须**取自 release 的 asset 名，不能由版本号拼。历史数据里有 tag `26.08.25` 对应文件 `WatchNeko-bukkit-26.08.28.jar`，更早的是 `edgrimac-bukkit-*`。
+- 来源并发竞争时，**取消落败来源只能靠关流**，不能 `Thread.interrupt()` 或 `shutdownNow()`：它们的读取线程阻塞在 `read` 上，关流才会立刻抛出并退出；而中断 `HttpClient` 的流读取会把它弄成 `IOException: closed`，如果误伤了刚胜出的连接就白选了（实测踩过）。同理，赢家交接给主线程后要等它的读取线程退出（`awaitReaderExit()`），否则两个线程会同时读同一条流。
 
 ## 必须保持的不变量
 
 这些是有意为之的设计决策，改动前先读相关注释与 README：
 
-- **Fail-closed**：下载失败或加载失败一律 `getServer().shutdown()`，绝不降级为「无防护运行」。加载失败时 jar 必须保留，下载成功加载成功后才删。
+- **有本地产物时网络故障不能挡开服**：查不到最新版或新版下载失败，只要 `plugins/` 里有能用的产物就直接用它开服，只打警告。反作弊在跑，只是可能不是最新——这比服务器起不来好。
+- **完全没有可用产物才 fail-closed**：`getServer().shutdown()`，绝不降级为「无防护运行」。加载失败同样关服，并且**保留产物**供排查。
 - **`loadPlugin()` 不触发 `onLoad()`**：走这条绕过路径时必须手动调用 `plugin.onLoad()`，否则 WatchNeko 会跳过初始化。删掉这一行是隐蔽的破坏。
 - **目标插件的异常不能吞掉也不能外泄**：`loadAndEnable` 内 catch 后返回 `false` 交给调用方关服，但必须打 `SEVERE` 日志。
 - **不对用户暴露版本选择**：README 明确拒绝「指定版本」需求，否则又回到「永远用旧版」的老问题。
-- **不留持久化文件**：临时 jar 每次都要清掉，`getDataFolder()` 不应越堆越多。
+- **产物识别只看内容，不看文件名**：`ArtifactStore.identify()` 读 jar 内 `plugin.yml` 的 `name`/`main`。上游改过产物命名，按文件名判断会认错。
+- **最新版判断用内容哈希**：`release.sha256()` 与本地文件 SHA-256 比对。只有走网页端兜底（拿不到哈希）时才退化为比版本号。
+- **常驻产物必须只有一个**：`keepOnly()` 在加载**之前**调用。Windows 上被加载的 jar 锁定到进程退出，加载完再删就删不掉，旧版本会一直堆在 `plugins/` 里。
+- **插件目录根层不能有本插件放的 `.jar`**：服务端会先扫 `plugins/*.jar` 并自动加载，那样会跳过版本检查、甚至撞插件名。加载用的临时副本必须放在 `plugins/WatchNekoLoader/`（子目录不会被扫描）。
+- **旧数据目录要迁移**：用户从老版本升上来时，产物还在 `plugins/WatchNekoLoader/*.jar`。`migrateLegacy()` 负责搬到 `plugins/*.watchneko`，别删掉这段，否则老用户每次开服都要重下一遍。
 
 ## 构建相关注意点
 
 - **`plugin.yml` 是生成的**，源码里没有该文件。全部元数据（main、apiVersion 1.13、foliaSupported、softDepend 列表）都在 `build.gradle.kts` 的 `bukkit { }` 块里，改元数据去那里改。
 - **Gson 被 shadow 并重定位** 到 `cc.watchneko.loader.libs`。原因是部分服务端分支的插件类加载器看不到服务端自带的 Gson，而加载器缺 JSON 库就起不来。新增 `implementation` 依赖时注意打进去会不会与插件环境冲突。Spigot API 是 `compileOnly`，不要改成 `implementation`。
-- 仓库地址在 `ReleaseClient` 的 `OWNER` / `REPO`，镜像站列表是同一个类里的 `MIRRORS`——都是 URL 前缀代理，`前缀 + GitHub 原始地址` 就是加速地址。顺序即发起顺序，按实测首包延迟排。公益站随时会失效，挂了换一个；刷新前先实测，别凭印象加：`ghproxy.homeboyc.cn` 对 releases 直链 403，`gh.zwy.one` / `ghproxy.com` 连接超时或 TLS 失败，`github.akams.cn` 只代理网页路径、直链 404。
+- 仓库地址在 `ReleaseClient` 的 `OWNER` / `REPO`，镜像站列表是同一个类里的 `MIRRORS`——都是 URL 前缀代理，`前缀 + GitHub 原始地址` 就是加速地址。顺序只是并发发起的顺序，**真正的快慢由 `ArtifactDownloader` 实测吞吐决定**，所以不必按首包延迟费心排序。公益站随时会失效，挂了换一个；刷新前先实测，别凭印象加：`ghproxy.homeboyc.cn` 对 releases 直链 403，`gh.zwy.one` / `ghproxy.com` 连接超时或 TLS 失败，`github.akams.cn` 只代理网页路径、直链 404。
 - `api.github.com` 不带 `User-Agent` 会直接 403，`ReleaseClient` 与 `SourceRacer` 都已带上。
 - `runServer` 固定用 Minecraft 1.8.8 —— 这是 WatchNeko 的主要支持版本，虽然插件 apiVersion 声明为 1.13 且兼容 1.8~1.21。
 - `apiVersion = "1.13"`，但代码只用 Java 21 标准库 + Bukkit 基础 API，且 `foliaSupported = true`：改代码时不要引入调度器/主线程假设，也不要调用 Folia 不支持的 API。`SourceRacer` 的线程都是 daemon，不会拖住关服。

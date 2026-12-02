@@ -45,6 +45,12 @@ tasks.shadowJar {
     relocate("com.google", "cc.watchneko.loader.libs")
 }
 
+// 默认的 jar 任务产出的是不含依赖的瘦 jar，文件名与 shadowJar 相同。
+// 留着它会在 build 时把打好依赖的 fat jar 覆盖掉，发布产物就缺 Gson、装上去起不来。
+tasks.jar {
+    enabled = false
+}
+
 tasks.named("assemble") {
     dependsOn(tasks.shadowJar)
 }
