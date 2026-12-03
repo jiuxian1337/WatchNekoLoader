@@ -62,13 +62,24 @@
 [WatchNekoLoader] 选定的下载源：gh-proxy.com（先下满 1MB，用时 435ms）
 [WatchNekoLoader] 下载中 [########------------] 40% (3.8/9.4MB)
 [WatchNekoLoader] SHA-256 校验通过：6f4b06e9...
-[WatchNekoLoader] 下载完成，共 10223831 字节（来源：gh-proxy.com），已保存到 WatchNeko-bukkit-26.10.31.watchneko
+[WatchNekoLoader] 下载完成，共 10223831 字节（来源：gh-proxy.com），已保存到 WatchNeko-bukkit-26.10.31.jar
 [WatchNekoLoader] 正在加载最新最热WatchNeko
 ```
 
 看到提示正在加载，就说明成功了。整个过程通常只要几秒钟，你不需要做任何操作。
 
-反作弊本体以 `WatchNeko-bukkit-<版本>.watchneko` 的名字留在 `plugins/` 里。这不是 `.jar` 后缀是故意的：服务器开服时会自动加载 `plugins/` 里所有 `.jar`，而这个文件要等本插件先确认它是不是最新的，再决定加载不加载。**别手动改这个文件名或后缀**，改了就会认不出来、重新下载一份。
+### 文件都在哪
+
+下表说明了两个目录的不同用途，把反作弊本体和它的配置文件分开存放，互不干扰：
+
+| 位置 | 内容 |
+|---|---|
+| `plugins/WatchNekoLoader/` | 下载下来的反作弊本体 `WatchNeko-bukkit-<版本>.jar` |
+| `plugins/WatchNeko/` | 反作弊自己的配置：`config.yml`、`messages.yml` 等 |
+
+配置那套文件跟 WatchNeko 单独装在服务器里时**完全一样**、也在同一个位置，所以你以前调过的 `plugins/WatchNeko/config.yml` 会原样继续生效，不用改。本体放在加载器自己的目录里，是为了让本插件能先查版本再决定加载哪一份——如果把它放在 `plugins/` 根层，服务器开服时会抢在本插件之前把它加载掉，那就没法自动更新了。
+
+> 加载过程中 `plugins/` 里会短暂出现一个 `WatchNeko.loading` 文件，那是加载用的临时副本，每次开服自动清理，不会堆积。别去动它。
 
 ## 如果下载失败了
 
@@ -91,10 +102,13 @@
 什么都不用做。每次开服都是最新的。
 
 **下载下来的文件放在哪？会不会越堆越多？**
-放在 `plugins/` 里，名字是 `WatchNeko-bukkit-<版本>.watchneko`，会一直留着给下次开服用。换新版时旧的那份自动删掉，所以永远只有一份，不会越堆越多。
+本体放在 `plugins/WatchNekoLoader/` 里，名字是 `WatchNeko-bukkit-<版本>.jar`，会一直留着给下次开服用。换新版时旧的那份自动删掉，所以永远只有一份，不会越堆越多。它的配置在 `plugins/WatchNeko/`，跟单独安装 WatchNeko 时一样。
 
-**`plugins/` 里那个 `.watchneko` 文件是病毒吗？为什么要留着？**
-不是，它就是 WatchNeko 本体。留着是为了下次开服不用重新下载。它不用 `.jar` 后缀是因为服务器会自动加载 `plugins/` 里所有 `.jar`，而它必须等本插件确认过是不是最新版之后才能加载。别手动改名。
+**我调过的 `plugins/WatchNeko/config.yml` 还在吗？**
+在。配置就在 `plugins/WatchNeko/`，位置和单独安装 WatchNeko 时相同。如果你是从很老的版本升级上来的（那时配置在 `plugins/WatchNekoLoader/WatchNeko/`），开服时会自动搬到 `plugins/WatchNeko/`，不会丢。
+
+**`plugins/WatchNekoLoader/` 里那个 jar 是病毒吗？为什么要留着？**
+不是，它就是 WatchNeko 本体。留着是为了下次开服不用重新下载。别手动改文件名，改了会认不出来、重新下一份。
 
 **能不能让它用指定的某个版本？**
 不能。如果允许指定版本，就又会回到「一直用旧版本」的老问题上，那这个插件就白做了。

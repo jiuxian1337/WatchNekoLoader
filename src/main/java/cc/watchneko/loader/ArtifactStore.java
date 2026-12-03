@@ -35,12 +35,11 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 管理插件目录里那份常驻的 WatchNeko 产物。
+ * 管理下载下来的那份 WatchNeko 产物。
  *
- * <p>产物放在服务端的 {@code plugins/} 下、以 {@value #SUFFIX} 结尾，故意<b>不是</b>
- * {@code .jar}：服务端开服时会自己扫描插件目录里的 {@code .jar} 并加载，而这份文件
- * 必须等本插件查完版本后才能决定加不加载。用别的后缀既让服务端跳过它，又让文件留在
- * 插件目录里、下次开服直接被复用。
+ * <p>产物存在本插件的数据目录里（{@code plugins/WatchNekoLoader/}），是 {@code .jar}。
+ * 不能直接放在服务端的 {@code plugins/} 根层：服务端开服时会先扫描那里的 {@code .jar}
+ * 并自动加载，那样本插件就没机会先查版本、也没机会把配置目录指到正确位置了。
  *
  * <p>识别一个文件是不是 WatchNeko 只看<b>内容</b>：读 jar 里的 {@code plugin.yml} 看
  * {@code name} 与 {@code main}。不能看文件名——上游历史上改过产物命名
@@ -48,24 +47,8 @@ import java.util.regex.Pattern;
  */
 final class ArtifactStore {
 
-    /** 常驻产物的后缀。不是 {@code .jar}，服务端不会自动加载它。 */
-    static final String SUFFIX = ".watchneko";
-
     /** 下载中的半成品后缀，启动时一律清掉。 */
     static final String PARTIAL_SUFFIX = ".part";
-
-    /**
-     * 加载时临时副本的文件名。
-     *
-     * <p>副本必须是 {@code .jar}（服务端的插件加载器只认这个后缀），但<b>绝不能</b>放在
-     * 插件目录根层：Windows 上被加载的 jar 在进程内一直锁着、删不掉，而服务端下次开服
-     * 又会先扫描根层的 {@code .jar} 并自动加载它——那样就会一直用旧版本。
-     *
-     * <p>所以副本放在本插件的数据目录（插件目录的子目录）里：服务端不扫描子目录，
-     * 残留即使删不掉也不会被自动加载，下次启动覆盖即可。这也定了 WatchNeko 的数据目录为
-     * {@code plugins/WatchNekoLoader/WatchNeko}，与以往版本一致，用户已有的配置不会丢。
-     */
-    private static final String STAGING_NAME = "WatchNeko-staging.jar";
 
     private static final String PLUGIN_NAME = "WatchNeko";
 
@@ -81,39 +64,32 @@ final class ArtifactStore {
 
     private static final String JAR_SUFFIX = ".jar";
 
-    private final Path pluginsDirectory;
-    private final Path stagingDirectory;
+    private final Path directory;
     private final Logger logger;
 
-    /**
-     * @param pluginsDirectory 服务端的插件目录，常驻产物放这里
-     * @param stagingDirectory 放加载用临时副本的目录，传本插件的数据目录。
-     *                         必须是插件目录的子目录，服务端不会扫描它，崩溃残留不会被自动加载
-     */
-    ArtifactStore(Path pluginsDirectory, Path stagingDirectory, Logger logger) {
-        this.pluginsDirectory = pluginsDirectory;
-        this.stagingDirectory = stagingDirectory;
+    /** @param directory 本插件的数据目录，产物就放在这里 */
+    ArtifactStore(Path directory, Logger logger) {
+        this.directory = directory;
         this.logger = logger;
     }
 
     /**
-     * 找出插件目录里已有的 WatchNeko 产物，顺带把以前版本留在插件数据目录里的 jar 搬过来。
+     * 找出已经下好的 WatchNeko 产物。
      *
-     * @param legacyDirectory 旧版本下载产物用的数据目录；不存在就跳过迁移
+     * <p>也清理以前留在 {@code plugins/} 根层的 {@code *.watchneko}
+     * （那个后缀是早期版本用的，现在已经不用了）。
+     *
+     * @param pluginsDirectory 服务端插件目录，用来清理旧布局留下的文件
      * @return 可复用的产物，没有时返回 {@code null}
      */
-    InstalledArtifact findInstalled(Path legacyDirectory) {
-        clearStaging();
+    InstalledArtifact findInstalled(Path pluginsDirectory) {
         deletePartials();
-        migrateLegacy(legacyDirectory);
+        removeLegacyLayout(pluginsDirectory);
 
         InstalledArtifact found = null;
-        for (Path candidate : listFiles(SUFFIX)) {
+        for (Path candidate : listFiles(directory, JAR_SUFFIX)) {
             InstalledArtifact artifact = identify(candidate);
             if (artifact == null) {
-                // 损坏或不是 WatchNeko：不删（可能是用户放的），但也不当产物用。
-                // 下载时同名文件会被覆盖，所以这不会让坏文件一直挡着更新
-                logger.warning("跳过无法识别或已损坏的产物：" + candidate.getFileName());
                 continue;
             }
             found = found == null ? artifact : preferred(found, artifact);
@@ -121,12 +97,16 @@ final class ArtifactStore {
         return found;
     }
 
-    /** 下载目标：插件目录下以 {@value #SUFFIX} 结尾的常驻文件，文件名沿用上游产物名。 */
+    /** 下载目标：数据目录里一个固定名字的 jar，版本信息从文件内容读。 */
     Path targetFor(String assetName) {
-        String base = assetName.toLowerCase(Locale.ROOT).endsWith(JAR_SUFFIX)
-                ? assetName.substring(0, assetName.length() - JAR_SUFFIX.length())
-                : assetName;
-        return pluginsDirectory.resolve(base + SUFFIX);
+        return directory.resolve(fileName(assetName));
+    }
+
+    /** 上游产物名原样用作文件名，但强制以 {@code .jar} 结尾。 */
+    private static String fileName(String assetName) {
+        return assetName.toLowerCase(Locale.ROOT).endsWith(JAR_SUFFIX)
+                ? assetName
+                : assetName + JAR_SUFFIX;
     }
 
     /** 读取一个文件的信息；它不是 WatchNeko 或读不出来时返回 {@code null}。 */
@@ -144,45 +124,13 @@ final class ArtifactStore {
     }
 
     /**
-     * 为加载准备一个 {@code .jar} 副本。
-     *
-     * <p>服务端的插件加载器只认 {@code .jar} 后缀，所以常驻产物不能直接交给它。
-     * 优先建硬链接（不占额外空间，内容与常驻文件是同一份），不支持时退回复制。
-     *
-     * <p>副本放在本插件的数据目录里，也就是 {@code plugins/WatchNekoLoader/}：
-     * 服务端不会扫描该子目录，所以副本即使因为被占用而删不掉，也不会在下次开服时
-     * 被当成插件自动加载。也正因为如此，WatchNeko 的数据目录是
-     * {@code plugins/WatchNekoLoader/WatchNeko}，与以往版本保持一致。
-     */
-    Path prepareForLoading(InstalledArtifact artifact) throws IOException {
-        Files.createDirectories(stagingDirectory);
-        Path staging = stagingDirectory.resolve(STAGING_NAME);
-        Files.deleteIfExists(staging);
-        try {
-            Files.createLink(staging, artifact.path());
-        } catch (IOException | UnsupportedOperationException e) {
-            Files.copy(artifact.path(), staging, StandardCopyOption.REPLACE_EXISTING);
-        }
-        return staging;
-    }
-
-    /** 加载完就删掉临时副本；删不掉（Windows 上文件被占用）留给下次启动清理。 */
-    void discardStaging(Path staging) {
-        try {
-            Files.deleteIfExists(staging);
-        } catch (IOException ignored) {
-            // 下次启动的 clearStaging() 会再清一遍
-        }
-    }
-
-    /**
      * 只保留正在用的那一份，删掉旧版本和其他残留。
      *
      * <p>必须在加载之前调用：Windows 上被加载的 jar 会锁定到进程退出，之后再也删不掉。
-     * 只删内容认得出是 WatchNeko 的同后缀文件；认不出的不碰。
+     * 只删内容认得出是 WatchNeko 的 jar；认不出的不碰。
      */
     void keepOnly(InstalledArtifact keep) {
-        for (Path candidate : listFiles(SUFFIX)) {
+        for (Path candidate : listFiles(directory, JAR_SUFFIX)) {
             if (candidate.equals(keep.path())) {
                 continue;
             }
@@ -193,55 +141,40 @@ final class ArtifactStore {
         }
     }
 
-    /** 把以前留在数据目录里的产物搬到插件目录，文件名换成 {@value #SUFFIX} 后缀。 */
-    private void migrateLegacy(Path legacyDirectory) {
-        if (legacyDirectory == null || !Files.isDirectory(legacyDirectory)) {
+    /**
+     * 清掉早期版本留在 {@code plugins/} 根层的 {@code *.watchneko}，并把其中的产物搬回数据目录。
+     *
+     * <p>那个布局是错的：文件看着在插件目录里，实际还是从子目录加载，配置目录也没变。
+     * 用户升级上来时这些文件还在，搬回来复用，省得重下一遍。
+     */
+    private void removeLegacyLayout(Path pluginsDirectory) {
+        if (pluginsDirectory == null || !Files.isDirectory(pluginsDirectory)) {
             return;
         }
-        for (Path legacy : listFiles(legacyDirectory, JAR_SUFFIX)) {
+        for (Path legacy : listFiles(pluginsDirectory, ".watchneko")) {
             InstalledArtifact artifact = identify(legacy);
             if (artifact == null) {
+                deleteQuietly(legacy);
                 continue;
             }
-            Path target = targetFor(legacy.getFileName().toString());
+            Path target = targetFor(legacy.getFileName().toString().replace(".watchneko", JAR_SUFFIX));
             try {
-                // 两边都有时留版本新的那份，别用旧文件盖掉刚下好的新版
                 InstalledArtifact existing = Files.exists(target) ? identify(target) : null;
                 if (existing != null && existing.version().compareTo(artifact.version()) >= 0) {
                     deleteQuietly(legacy);
                     continue;
                 }
+                Files.createDirectories(directory);
                 Files.move(legacy, target, StandardCopyOption.REPLACE_EXISTING);
-                logger.info("把以前下载的 WatchNeko 从数据目录搬到插件目录：" + target.getFileName());
+                logger.info("把以前放在插件目录里的 WatchNeko 搬回数据目录：" + target.getFileName());
             } catch (IOException e) {
                 logger.warning("搬运旧产物失败（" + legacy.getFileName() + "）：" + message(e));
             }
         }
     }
 
-    /**
-     * 清掉上次加载留下的临时副本。副本在插件目录的子目录里，不会被服务端自动加载，
-     * 但 Windows 上被锁住时删不掉，下次启动得再补一遍。
-     */
-    void clearStaging() {
-        if (Files.isDirectory(stagingDirectory)) {
-            deleteQuietly(stagingDirectory.resolve(STAGING_NAME));
-        }
-        // 旧版本用过带前缀的命名，一并清掉
-        File[] files = stagingDirectory.toFile().listFiles();
-        if (files == null) {
-            return;
-        }
-        for (File file : files) {
-            if (file.isFile() && file.getName().startsWith("staging-")
-                    && file.getName().endsWith(JAR_SUFFIX)) {
-                deleteQuietly(file.toPath());
-            }
-        }
-    }
-
     private void deletePartials() {
-        for (Path partial : listFiles(SUFFIX + PARTIAL_SUFFIX)) {
+        for (Path partial : listFiles(directory, PARTIAL_SUFFIX)) {
             deleteQuietly(partial);
         }
     }
@@ -271,16 +204,12 @@ final class ArtifactStore {
         }
     }
 
-    private List<Path> listFiles(String suffix) {
-        return listFiles(pluginsDirectory, suffix);
-    }
-
-    private static List<Path> listFiles(Path directory, String suffix) {
+    private List<Path> listFiles(Path path, String suffix) {
         List<Path> result = new ArrayList<>();
-        if (directory == null) {
+        if (path == null) {
             return result;
         }
-        File[] files = directory.toFile().listFiles();
+        File[] files = path.toFile().listFiles();
         if (files == null) {
             return result;
         }
@@ -295,27 +224,13 @@ final class ArtifactStore {
     /**
      * 同时存在多份 WatchNeko 产物时优先用哪一份。
      *
-     * <p>内容哈希相同说明是同一个文件的两个副本，留哪份都一样——这时保留文件名里带自己
-     * 版本号的那份（{@code WatchNeko-bukkit-26.10.31.watchneko} 优于手抄出来的别的名字），
-     * 用户在插件目录里一眼就能认出这是什么版本。内容不同才按版本号取新的。
+     * <p>内容哈希相同说明是同一个文件的两个副本，留哪份都一样；内容不同才按版本号取新的。
      */
     private static InstalledArtifact preferred(InstalledArtifact left, InstalledArtifact right) {
         if (!left.sha256().equalsIgnoreCase(right.sha256())) {
             return right.version().compareTo(left.version()) > 0 ? right : left;
         }
-        boolean leftNamed = namesVersion(left);
-        boolean rightNamed = namesVersion(right);
-        if (leftNamed != rightNamed) {
-            return leftNamed ? left : right;
-        }
-        // 都符合或都不符合时，版本号大的那个更可能是正主
         return right.version().compareTo(left.version()) > 0 ? right : left;
-    }
-
-    /** 文件名里是否写着自己的版本号。 */
-    private static boolean namesVersion(InstalledArtifact artifact) {
-        return artifact.version() != null
-                && artifact.path().getFileName().toString().contains(artifact.version());
     }
 
     /** 流式算 SHA-256：产物十几 MB，不能整个读进内存。 */

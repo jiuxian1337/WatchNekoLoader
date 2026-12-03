@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目定位
 
-WatchNekoLoader 是一个 Bukkit/Spigot/Paper/Folia 插件，本身不提供任何游戏功能。它在服务端 `onEnable` 期间从**GitHub Releases** 拉取最新版 [WatchNeko](https://github.com/jiuxian1337/WatchNeko) 反作弊，加载并启用它。反作弊本体以 `plugins/WatchNeko-bukkit-<版本>.watchneko` 常驻（**不是** `.jar`，见下），下次开服检查内容哈希决定是否更新。全部逻辑发生在开服过程中，**故意不注册任何命令/监听器/权限**。
+WatchNekoLoader 是一个 Bukkit/Spigot/Paper/Folia 插件，本身不提供任何游戏功能。它在服务端 `onEnable` 期间从**GitHub Releases** 拉取最新版 [WatchNeko](https://github.com/jiuxian1337/WatchNeko) 反作弊，加载并启用它。本体以 `plugins/WatchNekoLoader/WatchNeko-bukkit-<版本>.jar` 常驻，下次开服检查内容哈希决定是否更新；WatchNeko 自己的配置在 `plugins/WatchNeko/`（与单独安装它时一致）。全部逻辑发生在开服过程中，**故意不注册任何命令/监听器/权限**。
 
 ## 常用命令
 
@@ -31,17 +31,19 @@ WatchNekoLoader 是一个 Bukkit/Spigot/Paper/Folia 插件，本身不提供任�
 | `DownloadSource` | record：一个下载地址 + 展示名（`官方` / 镜像站域名） |
 | `SourceRacer` | 只给 `ReleaseClient` 查元数据页用：多来源并发竞争，先返回 200 的胜出 |
 | `ArtifactDownloader` | 所有来源并发真下、先下满 1MB 的胜出 → 流式下载 + 边读边算 SHA-256 + 进度条 + 卡死看门狗 |
-| `ArtifactStore` | 管理 `plugins/*.watchneko`：按内容识别产物、算哈希、迁移旧数据目录的 jar、清理残留、准备加载用副本 |
+| `ArtifactStore` | 管理数据目录里的产物 jar：按内容识别、算哈希、清理旧版本与残留 |
+| `WatchNekoPluginLoader` | 加载后缀不是 `.jar` 的产物文件（绕开 `PluginManager` 的 `\.jar$` 过滤），并把它登记进插件管理器 |
 | `InstalledArtifact` | record：本地产物的 `path`、`version`、`sha256` |
 
 启动时序（`WatchNekoLoaderPlugin.onEnable`）：
-1. 服务端已自行加载 WatchNeko（用户手放的 jar）→ 提示后停止接管，不重复加载
-2. `ArtifactStore.findInstalled()` — 清残留；把旧数据目录 `plugins/WatchNekoLoader/*.jar` 迁到 `plugins/*.watchneko`；按**内容**（`plugin.yml` 的 `name`/`main`）识别已有产物
-3. `fetchLatest()` — 本地有可用产物时只查 1 次（查不到就直接用本地的，重试只会拖慢开服）；本地什么都没有才重试 3 次
-4. **内容哈希比对**：`release.sha256()` 与本地 SHA-256 相同 → 跳过下载，直接加载（正常开服的主要路径）
-5. 否则 `ArtifactDownloader.download()` — 写到 `plugins/<asset>.watchneko.part`，校验通过后改名
-6. `start()` — 先 `keepOnly()` 清旧版本，再 `loadAndEnable()`；加载失败关服并保留产物
-7. 下载失败但本地有产物 → 用本地的开服并警告；本地没有 → 关服
+1. `cleanupLeftovers()` / `migrateLegacyConfig()` — 清上次的加载临时文件；把旧版留在 `plugins/WatchNekoLoader/WatchNeko/` 的配置搬到 `plugins/WatchNeko/`
+2. 服务端已自行加载 WatchNeko（用户手放的 jar）→ 提示后停止接管，不重复加载
+3. `ArtifactStore.findInstalled()` — 清残留；按**内容**（`plugin.yml` 的 `name`/`main`）识别数据目录里已有的产物
+4. `fetchLatest()` — 本地有可用产物时只查 1 次（查不到就直接用本地的，重试只会拖慢开服）；本地什么都没有才重试 3 次
+5. **内容哈希比对**：`release.sha256()` 与本地 SHA-256 相同 → 跳过下载，直接加载（正常开服的主要路径）
+6. 否则 `ArtifactDownloader.download()` — 下载到 `plugins/WatchNekoLoader/<asset>.jar`
+7. `start()` — 先 `keepOnly()` 清旧版本，再 `loadAndEnable()`；加载失败关服并保留产物
+8. 下载失败但本地有产物 → 用本地的开服并警告；本地没有 → 关服
 
 ## 版本查询与下载的两条路（改之前务必读完）
 
@@ -69,16 +71,20 @@ WatchNekoLoader 是一个 Bukkit/Spigot/Paper/Folia 插件，本身不提供任�
 
 这些是有意为之的设计决策，改动前先读相关注释与 README：
 
-- **有本地产物时网络故障不能挡开服**：查不到最新版或新版下载失败，只要 `plugins/` 里有能用的产物就直接用它开服，只打警告。反作弊在跑，只是可能不是最新——这比服务器起不来好。
+- **有本地产物时网络故障不能挡开服**：查不到最新版或新版下载失败，只要数据目录里有能用的产物就直接用它开服，只打警告。反作弊在跑，只是可能不是最新——这比服务器起不来好。
 - **完全没有可用产物才 fail-closed**：`getServer().shutdown()`，绝不降级为「无防护运行」。加载失败同样关服，并且**保留产物**供排查。
 - **`loadPlugin()` 不触发 `onLoad()`**：走这条绕过路径时必须手动调用 `plugin.onLoad()`，否则 WatchNeko 会跳过初始化。删掉这一行是隐蔽的破坏。
 - **目标插件的异常不能吞掉也不能外泄**：`loadAndEnable` 内 catch 后返回 `false` 交给调用方关服，但必须打 `SEVERE` 日志。
 - **不对用户暴露版本选择**：README 明确拒绝「指定版本」需求，否则又回到「永远用旧版」的老问题。
 - **产物识别只看内容，不看文件名**：`ArtifactStore.identify()` 读 jar 内 `plugin.yml` 的 `name`/`main`。上游改过产物命名，按文件名判断会认错。
 - **最新版判断用内容哈希**：`release.sha256()` 与本地文件 SHA-256 比对。只有走网页端兜底（拿不到哈希）时才退化为比版本号。
-- **常驻产物必须只有一个**：`keepOnly()` 在加载**之前**调用。Windows 上被加载的 jar 锁定到进程退出，加载完再删就删不掉，旧版本会一直堆在 `plugins/` 里。
-- **插件目录根层不能有本插件放的 `.jar`**：服务端会先扫 `plugins/*.jar` 并自动加载，那样会跳过版本检查、甚至撞插件名。加载用的临时副本必须放在 `plugins/WatchNekoLoader/`（子目录不会被扫描）。
-- **旧数据目录要迁移**：用户从老版本升上来时，产物还在 `plugins/WatchNekoLoader/*.jar`。`migrateLegacy()` 负责搬到 `plugins/*.watchneko`，别删掉这段，否则老用户每次开服都要重下一遍。
+- **常驻产物必须只有一个**：`keepOnly()` 在加载**之前**调用。Windows 上被加载的 jar 锁定到进程退出，加载完再删就删不掉，旧版本会一直堆着。
+- **加载文件必须放在 `plugins/` 根层，但后缀不能是 `.jar`**：这是整个设计的关键约束，两个要求互相拉扯，别拆开看。
+  - 必须在根层：Bukkit 按「加载文件父目录 + 插件名」算插件数据目录。放子目录会让 WatchNeko 的配置变成 `plugins/WatchNekoLoader/WatchNeko`，用户找不到（实测踩过）。
+  - 不能是 `.jar`：服务端开服时先扫 `plugins/*.jar` 并自动加载，那样本插件就没机会查版本、也没机会挑最新那份。
+  - 所以用 `WatchNeko.loading`，再走 `WatchNekoPluginLoader` 绕开 `PluginManager` 的 `\.jar$` 过滤，直接调 `JavaPluginLoader.loadPlugin()` 并自己登记进 `plugins` / `lookupNames` 两张表（不登记的话 `enablePlugin()` 找不到它，关服时也不会 `onDisable()`）。
+- **不能靠反射改数据目录**：WatchNeko 主类在**构造函数**里就把 `getDataFolder()` 存进了自己的 `GrimPlugin` 包装对象，而构造函数在 `loadPlugin()` 内部就跑完了。加载后再改 Bukkit 字段，它内部早是旧路径了（实测确认）。唯一可靠办法是让 Bukkit 一开始就算对。
+- **旧配置要迁移**：早期版本从子目录加载，配置留在 `plugins/WatchNekoLoader/WatchNeko/`。`migrateLegacyConfig()` 把它搬到 `plugins/WatchNeko/`，目标已存在时以目标为准、不覆盖，否则用户升级后改过的配置会丢。
 
 ## 构建相关注意点
 
